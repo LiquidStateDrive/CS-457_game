@@ -1,13 +1,20 @@
 """Unit tests for CLI parsing, DNS resolution handling, and ASCII rendering."""
 
 import io
+import logging
 import socket
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from client import parse_args as parse_client_args, resolve_server
-from server import parse_args as parse_server_args
+from client import (
+    GameClient,
+    parse_args as parse_client_args,
+    prompt_player_name,
+    resolve_server,
+)
+from src.protocol import MessageBuffer
+from server import configure_logging, parse_args as parse_server_args
 from src.cli_renderer import (
     COLOR_PLAYER_1,
     COLOR_PLAYER_2,
@@ -111,6 +118,56 @@ class TestCLIRenderer(unittest.TestCase):
         self.assertIn("Unplaced = 5", status)
         self.assertIn(COLOR_PLAYER_1, status)
         self.assertIn(COLOR_PLAYER_2, status)
+
+
+class TestClientNamePrompt(unittest.TestCase):
+    """Test player name prompting when connecting to the server."""
+
+    def test_prompt_player_name_rejects_empty_then_strips(self):
+        with patch("builtins.input", side_effect=["", "   ", "  Alice  "]):
+            with patch("sys.stdout", new=io.StringIO()):
+                name = prompt_player_name()
+        self.assertEqual(name, "Alice")
+
+    def test_client_connect_prompts_for_name_and_sends_connect(self):
+        mock_sock = MagicMock()
+        with patch("client.resolve_server", return_value="127.0.0.1"):
+            with patch("socket.socket", return_value=mock_sock):
+                with patch("builtins.input", return_value="Alice"):
+                    with patch("sys.stdout", new=io.StringIO()):
+                        client = GameClient("localhost", 8080)
+                        client.connect()
+
+        self.assertEqual(client.player_name, "Alice")
+        mock_sock.sendall.assert_called_once()
+        sent_bytes = mock_sock.sendall.call_args[0][0]
+        msgs = MessageBuffer().append(sent_bytes)
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["msg_type"], "CONNECT")
+        self.assertEqual(msgs[0]["payload"]["player_name"], "Alice")
+
+
+class TestServerLogging(unittest.TestCase):
+    """Test server console logging configuration."""
+
+    def test_configure_logging_writes_info_to_console(self):
+        root_logger = logging.getLogger()
+        orig_handlers = list(root_logger.handlers)
+        orig_level = root_logger.level
+        stream = io.StringIO()
+        try:
+            configure_logging(stream=stream)
+            fsm_logger = logging.getLogger("src.server_fsm")
+            fsm_logger.info("Server started test log")
+            output = stream.getvalue()
+            self.assertIn("[INFO]", output)
+            self.assertIn("Server started test log", output)
+        finally:
+            for handler in list(root_logger.handlers):
+                root_logger.removeHandler(handler)
+            for handler in orig_handlers:
+                root_logger.addHandler(handler)
+            root_logger.setLevel(orig_level)
 
 
 if __name__ == "__main__":

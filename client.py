@@ -63,13 +63,22 @@ def resolve_server(hostname: str, port: int) -> str:
         sys.exit(1)
 
 
+def prompt_player_name() -> str:
+    """Prompts the user to enter a non-empty player name."""
+    while True:
+        name = input("Enter your player name: ").strip()
+        if name:
+            return name
+        print("Player name cannot be empty. Please try again.")
+
+
 class GameClient:
     """Manages client socket connection, UI prompts, and message loop."""
 
-    def __init__(self, host: str, port: int, player_name: str = "Player") -> None:
+    def __init__(self, host: str, port: int, player_name: Optional[str] = None) -> None:
         self.host: str = host
         self.port: int = port
-        self.player_name: str = player_name
+        self.player_name: Optional[str] = player_name
         self.sock: Optional[socket.socket] = None
         self.buffer: MessageBuffer = MessageBuffer()
 
@@ -80,7 +89,7 @@ class GameClient:
         self.game_helper: GameEngine = GameEngine()
 
     def connect(self) -> None:
-        """Resolves DNS, opens TCP socket, and sends initial CONNECT message."""
+        """Resolves DNS, opens TCP socket, prompts for name if unset, and sends CONNECT."""
         ip = resolve_server(self.host, self.port)
         try:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -89,6 +98,14 @@ class GameClient:
         except OSError as e:
             sys.stderr.write(f"Connection failed: {e}\n")
             sys.exit(1)
+
+        if not self.player_name:
+            try:
+                self.player_name = prompt_player_name()
+            except (KeyboardInterrupt, EOFError):
+                print("\nConnection cancelled.")
+                self.sock.close()
+                sys.exit(0)
 
         # Send CONNECT message
         connect_msg = serialize_message(
@@ -211,7 +228,24 @@ class GameClient:
             err_code = payload.get("error", "ERROR")
             err_msg = payload.get("message", "")
             print(f"\n[SERVER ERROR - {err_code}]: {err_msg}")
-            if self.latest_state and self.latest_state.get("next_turn") == self.assigned_id:
+            if err_code == "RECONNECT_FAILED" and not self.assigned_id:
+                try:
+                    self.player_name = prompt_player_name()
+                    connect_msg = serialize_message(
+                        "CONNECT",
+                        "client",
+                        {"player_name": self.player_name},
+                    )
+                    if self.sock:
+                        self.sock.sendall(connect_msg)
+                except (KeyboardInterrupt, EOFError, OSError):
+                    self.is_running = False
+                return
+            if (
+                err_code not in ("OPPONENT_DISCONNECTED", "INVALID_STATE")
+                and self.latest_state
+                and self.latest_state.get("next_turn") == self.assigned_id
+            ):
                 # Prompt again on move error
                 self.prompt_for_move()
 

@@ -7,8 +7,23 @@ Conforms to docs/other_specifications.md:
 """
 
 import argparse
+import logging
 import sys
 from src.server_fsm import GameServer
+
+
+def configure_logging(stream=None) -> None:
+    """Configures console logging for the game server."""
+    target_stream = stream or sys.stdout
+    if stream is None and hasattr(target_stream, "reconfigure"):
+        target_stream.reconfigure(line_buffering=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        stream=target_stream,
+        force=True,
+    )
 
 
 def parse_args(args=None):
@@ -28,6 +43,7 @@ def parse_args(args=None):
 
 def main():
     args = parse_args()
+    configure_logging()
     server = GameServer(host="0.0.0.0", port=args.port)
     try:
         server.serve_forever()
