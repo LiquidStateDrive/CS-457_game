@@ -170,5 +170,70 @@ class TestServerLogging(unittest.TestCase):
             root_logger.setLevel(orig_level)
 
 
+class TestClientDisconnectVsSurrender(unittest.TestCase):
+    """Ensure closing the client (Ctrl+C / EOF) disconnects without surrendering, while 'q' forfeits."""
+
+    def _make_active_client(self):
+        client = GameClient("localhost", 8080, player_name="Alice")
+        client.sock = MagicMock()
+        client.assigned_id = "player_1"
+        client.is_running = True
+        client.latest_state = {
+            "next_turn": "player_1",
+            "player_1_unplaced": 9,
+            "player_1_eliminated": 0,
+            "player_2_unplaced": 9,
+            "player_2_eliminated": 0,
+            "board": {},
+        }
+        return client
+
+    def test_ctrl_c_during_move_prompt_disconnects_without_surrender(self):
+        client = self._make_active_client()
+        with patch("builtins.input", side_effect=KeyboardInterrupt):
+            with patch("sys.stdout", new=io.StringIO()):
+                client.prompt_for_move()
+
+        self.assertFalse(client.is_running)
+        client.sock.sendall.assert_not_called()
+
+    def test_eof_during_move_prompt_disconnects_without_surrender(self):
+        client = self._make_active_client()
+        with patch("builtins.input", side_effect=EOFError):
+            with patch("sys.stdout", new=io.StringIO()):
+                client.prompt_for_move()
+
+        self.assertFalse(client.is_running)
+        client.sock.sendall.assert_not_called()
+
+    def test_ctrl_c_during_run_loop_disconnects_without_surrender(self):
+        mock_sock = MagicMock()
+        client = GameClient("localhost", 8080, player_name="Alice")
+        with patch("client.resolve_server", return_value="127.0.0.1"):
+            with patch("socket.socket", return_value=mock_sock):
+                with patch("select.select", side_effect=KeyboardInterrupt):
+                    with patch("sys.stdout", new=io.StringIO()):
+                        client.run()
+
+        self.assertFalse(client.is_running)
+        # Only CONNECT should have been sent, never DISCONNECT
+        self.assertEqual(mock_sock.sendall.call_count, 1)
+        sent_msgs = MessageBuffer().append(mock_sock.sendall.call_args[0][0])
+        self.assertEqual(sent_msgs[0]["msg_type"], "CONNECT")
+        mock_sock.close.assert_called_once()
+
+    def test_explicit_forfeit_q_sends_disconnect_surrender(self):
+        client = self._make_active_client()
+        with patch("builtins.input", return_value="q"):
+            with patch("sys.stdout", new=io.StringIO()):
+                client.prompt_for_move()
+
+        self.assertFalse(client.is_running)
+        client.sock.sendall.assert_called_once()
+        sent_msgs = MessageBuffer().append(client.sock.sendall.call_args[0][0])
+        self.assertEqual(sent_msgs[0]["msg_type"], "DISCONNECT")
+        self.assertEqual(sent_msgs[0]["payload"]["message"], "Player surrendered.")
+
+
 if __name__ == "__main__":
     unittest.main()

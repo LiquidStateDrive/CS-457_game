@@ -176,8 +176,12 @@ class GameClient:
             self.sock.sendall(move_msg)
 
         except (KeyboardInterrupt, EOFError):
-            print("\nExiting match.")
-            self.send_forfeit()
+            print("\nDisconnected from server.")
+            self.disconnect()
+
+    def disconnect(self) -> None:
+        """Closes client loop without sending a surrender forfeit."""
+        self.is_running = False
 
     def send_forfeit(self) -> None:
         """Sends DISCONNECT surrender packet and closes connection."""
@@ -274,8 +278,9 @@ class GameClient:
                     messages = self.buffer.append(data)
                     for m in messages:
                         self.handle_message(m)
-        except KeyboardInterrupt:
-            self.send_forfeit()
+        except (KeyboardInterrupt, EOFError):
+            print("\nDisconnected from server.")
+            self.disconnect()
         finally:
             if self.sock:
                 self.sock.close()
